@@ -296,7 +296,7 @@ async function caricaTutto(){
     TUTTI=PAZ.every(p=>p.caricato);
     stato('Caricamento chirurgia…');
     const prj=pr.filter(x=>/\.json$/i.test(x.name));
-    PRAT=(await aGruppi(prj,async x=>{const p=await contenuto(x.id);if(p)p.file=x.name;return p},8)).filter(p=>p&&p.id);
+    PRAT=(await aGruppi(prj,async x=>{const p=await contenuto(x.id);if(p){p.file=x.name;normPratica(p)}return p},8)).filter(p=>p&&p.id);
     if(CUR){const n=PRAT.find(x=>x.id===CUR.id);if(n){n._base=n.mod;CUR=n}else if(CUR.file)CUR=null}
     CARICATO=true;CARICATO_ORA=new Date();stato('');
   }catch(e){ERR=e.message||String(e);stato(ERR,true)}
@@ -335,7 +335,7 @@ function caricaTuttiPaz(){if(TUTTI)return Promise.resolve();
 let VISTA='paz',SEL=null,Q='';
 let statoTxt='',statoErr=false;
 function stato(t,err){statoTxt=t;statoErr=!!err;const s=document.querySelector('.st');if(s){s.textContent=t||info();s.className='st'+(err?' err':'')}}
-const VERSIONE='15/11 16:00';
+const VERSIONE='25/11 17:02';
 const info=()=>CARICATO?'App del '+VERSIONE+' · '+PAZ.length+' pazienti · aggiornato alle '+CARICATO_ORA.toLocaleTimeString('it',{hour:'2-digit',minute:'2-digit'}):'';
 function render(){
   $('tp').classList.toggle('on',VISTA==='paz');$('tc').classList.toggle('on',VISTA==='chir'||VISTA==='prat');
@@ -382,10 +382,11 @@ function testiVisita(v){
   const g=k=>String(v[k]??'').trim(),S=[];
   const rx=(pre,e)=>[g(pre+'s_'+e)&&'sf '+g(pre+'s_'+e),g(pre+'c_'+e)&&'cil '+g(pre+'c_'+e),g(pre+'a_'+e)&&'asse '+g(pre+'a_'+e)+'°'].filter(Boolean).join(' ');
   const vis=(e,p)=>{let vs=g('v'+p+'_'+e);
-    if(vs){if(p==='v'){if(!/dw/i.test(vs)){const q=parseInt(vs);vs=(['','I','II','III','IV','V','VI','VII','VIII'][q]||vs)+' DW'}}else if(!vs.includes('/'))vs+='/10'}
+    const numV=/^[\d\s.,<>≤≥+\-–]+$/.test(vs); /* solo numeri: «/10» e «DW»; testo (PL, conta dita…) resta com'è */
+    if(vs&&numV){if(p==='v'){if(!/dw/i.test(vs)){const q=parseInt(vs);vs=(['','I','II','III','IV','V','VI','VII','VIII'][q]||vs)+' DW'}}else if(!vs.includes('/'))vs+='/10'}
     if(g('n'+p+'_'+e)==='1')return vs?vs+' nat':'nat';
     const r=[g('s'+p+'_'+e)&&'sf '+g('s'+p+'_'+e),g('c'+p+'_'+e)&&'cil '+g('c'+p+'_'+e),g('a'+p+'_'+e)&&'asse '+g('a'+p+'_'+e)+'°'].filter(Boolean).join(' ');
-    let t=vs+(r?(vs?' con ':'')+r:'');if(p==='l'&&vs&&!r&&!g('nt'+p+'_'+e))t=vs+' nat';
+    let t=vs+(r?(vs?' con ':'')+r:'');if(p==='l'&&vs&&numV&&!r&&!g('nt'+p+'_'+e))t=vs+' nat';
     if(t&&p==='v'&&g('add'))t+=' (add '+g('add')+')';const nt=g('nt'+p+'_'+e);if(nt)t=(t?t+' ':'')+nt;return t};
   const occhi=(t,od,os,extra)=>{if(od||os||extra)S.push({t,od,os,x:extra})};
   const txt=(t,x)=>{if(x)S.push({t,x})};
@@ -435,10 +436,57 @@ function vistaPaz(p){
 }
 
 /* ===== Dal programma Chirurgia del PC (schema, regole, PDF) ===== */
-const PROC=['PRK','LASIK','FACO','ICL','Laser retina','Capsulotomia','Iridotomia','SLT'];
+const PROC=['PRK','LASIK','FACO','ICL','IVT','Laser retina','Capsulotomia','Iridotomia','SLT'];
 const LASER=['Laser retina','Capsulotomia','Iridotomia','SLT'];
 const SN=['Sì','No'],NS=['No','Sì'];
 const isLaser=f=>LASER.includes(f.proc), isFaco=f=>f.proc==='FACO', isIcl=f=>f.proc==='ICL', isBil=f=>f.lat==='Bilaterale';
+/* IVT (iniezioni intravitreali): per ogni occhio farmaco, numero di iniezioni e date */
+const isIvt=f=>f.proc==='IVT', NOTIVT=f=>!isLaser(f)&&!isIvt(f);
+const ivtOcchi=f=>!isIvt(f)?[]:f.lat==='Bilaterale'?['OD','OS']:f.lat==='Monolaterale'&&f.occhio?[f.occhio]:[];
+const FARMACI_IVT=['Eylea 2 mg','Eylea 8 mg','Vabysmo','Altro'],MAX_IVT=6;
+/* date delle iniezioni fissate: [{occhio,n,tot,data}] */
+const ivtDate=f=>ivtOcchi(f).flatMap(E=>{const e=E.toLowerCase(),n=+f['ninj_'+e]||0;if(f['dfix_'+e]!=='Sì')return [];
+  const o=[];for(let i=1;i<=Math.min(n,MAX_IVT);i++)if(f['inj_'+e+'_'+i])o.push({occhio:E,n:i,tot:n,data:f['inj_'+e+'_'+i]});return o});
+const ivtCampi=()=>['OD','OS'].flatMap(E=>{const e=E.toLowerCase(),on=f=>ivtOcchi(f).includes(E);
+  return [{k:'farm_'+e,l:'Farmaco '+E,o:FARMACI_IVT,v:on},
+    {k:'farmx_'+e,l:'Quale farmaco '+E,t:'text',ind:1,ph:'Nome del farmaco',v:f=>on(f)&&f['farm_'+e]==='Altro'},
+    {k:'ninj_'+e,l:'Quante iniezioni '+E+'?',o:Array.from({length:MAX_IVT},(_,i)=>String(i+1)),v:on},
+    {k:'dfix_'+e,l:'Date iniezioni '+E+' fissate?',o:SN,pe:'No',pet:'Date iniezioni '+E+' non ancora fissate',v:on},
+    ...Array.from({length:MAX_IVT},(_,i)=>({k:'inj_'+e+'_'+(i+1),l:'Iniezione '+(i+1)+' '+E,t:'date',ind:1,v:f=>on(f)&&f['dfix_'+e]==='Sì'&&(+f['ninj_'+e]||0)>i}))]});
+/* pratiche salvate prima della divisione «lente calcolata / selezionata» */
+function normPratica(p){const f=p&&p.f;if(f&&f.lcalc==='Sì'&&f.lsel===undefined&&(f.lmod||f.lmodx))f.lsel='Sì';
+  /* pratiche chiuse come «operato» prima della gestione per occhio */
+  if(p&&p.stato==='operato'&&!p.operati&&f){const O=occhiPratica(f);if(O.length){p.operati={};O.forEach(E=>p.operati[E]=dataOcchio(f,E)||'')}}
+  return p}
+/* --- operato per occhio: p.operati = {OD:'aaaa-mm-gg', OS:…} --- */
+const occhiPratica=f=>f.lat==='Bilaterale'?['OD','OS']:f.lat==='Monolaterale'&&f.occhio?[f.occhio]:[];
+const daOperare=p=>occhiPratica(p.f||{}).filter(E=>!(p.operati||{})[E]);
+/* data prevista dell'intervento per un occhio */
+function dataOcchio(f,E){
+  if(isIvt(f)){const D=ivtDate(f).filter(x=>x.occhio===E).map(x=>x.data).sort();return D[D.length-1]||''}
+  if(f.datafix!=='Sì')return '';
+  if(f.occi===E||f.occi==='OO'||(f.lat==='Monolaterale'&&!f.occi))return f.datai||'';
+  if(f.occi&&altro(f.occi)===E)return f.data2||'';
+  return '';
+}
+function segnaOperato(p,occhi,data){p.operati=p.operati||{};occhi.forEach(E=>p.operati[E]=data);if(!daOperare(p).length)p.stato='operato'}
+function togliOperato(p,E){if(p.operati)delete p.operati[E];if(p.stato==='operato')p.stato='attiva'}
+const puoRiaprireAltro=p=>p.stato==='operato'&&(p.f||{}).lat==='Monolaterale'&&!!(p.f||{}).occhio;
+function riapriAltroOcchio(p){
+  const f=p.f,E=f.occhio,A=altro(E);
+  p.operati=p.operati||{};if(!p.operati[E])p.operati[E]=dataOcchio(f,E)||'';
+  f.lat='Bilaterale';if(isFaco(f)){f.stessog='No';f.primo=E}
+  if(f.datafix==='Sì'&&f.datai)f.occi=E;
+  p.stato='attiva';return A;
+}
+const testoOperati=p=>Object.entries(p.operati||{}).sort().map(([E,d])=>E+' operato'+(d?' il '+fmt(d):'')).join(' · ');
+/* chiede la data dell'intervento (proposta: data prevista, se già passata; altrimenti oggi) */
+function chiediDataOperato(p,occhi){
+  const prev=occhi.map(E=>dataOcchio(p.f||{},E)).filter(Boolean).sort().pop(),def=prev&&prev<=today()?prev:today();
+  const r=prompt('Data dell\'intervento '+occhi.join(' e ')+' (gg/mm/aaaa):',fmt(def));if(r===null)return null;
+  const m=r.trim().match(/^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{2,4})$/);if(!m){alert('Data non valida');return null}
+  return (m[3].length===2?'20'+m[3]:m[3])+'-'+m[2].padStart(2,'0')+'-'+m[1].padStart(2,'0');
+}
 const altro=o=>o==='OD'?'OS':o==='OS'?'OD':'';
 /* tipi: o = scelta, date, text. al = risposta che fa scattare ALERT; pe = risposta "in sospeso"; fl = flag di attenzione */
 const F=[
@@ -449,29 +497,31 @@ const F=[
   {k:'occhio',l:'Occhio da operare',o:['OD','OS'],ind:1,v:f=>f.lat==='Monolaterale'},
   {k:'stessog',l:'Bilaterale lo stesso giorno?',o:SN,ind:1,v:f=>isFaco(f)&&isBil(f),fl:'Sì',flt:'Attenzione se Assicurazione'},
   {k:'primo',l:'Primo occhio operato',o:['OD','OS'],ind:2,v:f=>isFaco(f)&&isBil(f)&&f.stessog==='No'},
-  {k:'mono',l:'Monovisione?',o:NS,v:f=>!isLaser(f)},
-  {k:'dom',l:'Occhio dominante',o:['OD','OS'],ind:1,v:f=>!isLaser(f)&&f.mono==='Sì'},
+  {k:'mono',l:'Monovisione?',o:NS,v:NOTIVT},
+  {k:'dom',l:'Occhio dominante',o:['OD','OS'],ind:1,v:f=>NOTIVT(f)&&f.mono==='Sì'},
   {k:'lente',l:'Lente',o:['Sferica','Torica (almeno un occhio)'],v:f=>isFaco(f)||isIcl(f)},
-  {k:'lcalc',l:'Lente calcolata e selezionata?',o:SN,pe:'No',pet:'Lente non ancora calcolata e selezionata',v:f=>isFaco(f)||isIcl(f)},
-  {k:'lmod',l:'Modello lente',o:['Clareon','PureSee','Eyhance','Altro'],ind:1,v:f=>(isFaco(f)||isIcl(f))&&f.lcalc==='Sì'},
-  {k:'lmodx',l:'Marca e modello',t:'text',ind:2,ph:'Marca e modello',v:f=>(isFaco(f)||isIcl(f))&&f.lcalc==='Sì'&&f.lmod==='Altro'},
-  {k:'iol',l:'IOL',o:['Monofocale','EDOF','Trifocale'],v:isFaco},
-  {k:'target',l:'Target',t:'text',ind:1,ph:'es. -0,25 / emmetropia OD, -1,50 OS',v:f=>isFaco(f)&&f.iol==='Monofocale'},
+  {k:'lcalc',l:'Lente calcolata?',o:SN,pe:'No',pet:'Lente non ancora calcolata',v:f=>isFaco(f)||isIcl(f)},
+  {k:'lsel',l:'Lente selezionata?',o:SN,pe:'No',pet:'Lente non ancora selezionata',v:f=>isFaco(f)||isIcl(f)},
+  {k:'lmod',l:'Modello lente',o:['Clareon','PureSee','Eyhance','Altro'],ind:1,v:f=>(isFaco(f)||isIcl(f))&&f.lsel==='Sì'},
+  {k:'lmodx',l:'Marca e modello',t:'text',ind:2,ph:'Marca e modello',v:f=>(isFaco(f)||isIcl(f))&&f.lsel==='Sì'&&f.lmod==='Altro'},
+  {k:'iol',l:'IOL',o:['Monofocale','Monofocale plus','EDOF','Trifocale'],v:isFaco},
+  {k:'target',l:'Target',t:'text',ind:1,ph:'es. -0,25 / emmetropia OD, -1,50 OS',v:f=>isFaco(f)&&(f.iol==='Monofocale'||f.iol==='Monofocale plus')},
   {k:'femto',l:'FEMTO',o:SN,v:isFaco},
   {s:'Esami e idoneità'},
-  {k:'escl',l:'Esami in clinica necessari?',o:SN,v:f=>!isLaser(f)},
-  {k:'escle',l:'Esami in clinica',o:['Eseguito','Non eseguito'],ind:1,v:f=>!isLaser(f)&&f.escl==='Sì'},
-  {k:'esclf',l:'Esami da eseguire',o:['Fissato','Non fissato'],ind:2,pe:'Non fissato',pet:'Esami in clinica non ancora fissati',v:f=>!isLaser(f)&&f.escl==='Sì'&&f.escle==='Non eseguito'},
-  {k:'escld',l:'Data esami in clinica',t:'date',ind:3,v:f=>!isLaser(f)&&f.escl==='Sì'&&f.escle==='Non eseguito'&&f.esclf==='Fissato'},
+  {k:'escl',l:'Esami in clinica necessari?',o:SN,v:NOTIVT},
+  {k:'escle',l:'Esami in clinica',o:['Eseguito','Non eseguito'],ind:1,v:f=>NOTIVT(f)&&f.escl==='Sì'},
+  {k:'esclf',l:'Esami da eseguire',o:['Fissato','Non fissato'],ind:2,pe:'Non fissato',pet:'Esami in clinica non ancora fissati',v:f=>NOTIVT(f)&&f.escl==='Sì'&&f.escle==='Non eseguito'},
+  {k:'escld',l:'Data esami in clinica',t:'date',ind:3,v:f=>NOTIVT(f)&&f.escl==='Sì'&&f.escle==='Non eseguito'&&f.esclf==='Fissato'},
   {k:'sangue',l:'Esami del sangue eseguiti?',o:SN,al:'No',v:f=>isFaco(f)||isIcl(f)},
-  {k:'ecg',l:'ECG eseguito?',o:SN,al:'No',v:f=>!isLaser(f)},
-  {k:'cardio',l:'Cardiopatia?',o:NS,v:f=>!isLaser(f)},
-  {k:'cardiov',l:'Visita cardiologica recente eseguita?',o:SN,al:'No',ind:1,v:f=>!isLaser(f)&&f.cardio==='Sì'},
+  {k:'ecg',l:'ECG eseguito?',o:SN,al:'No',v:NOTIVT},
+  {k:'cardio',l:'Cardiopatia?',o:NS,v:NOTIVT},
+  {k:'cardiov',l:'Visita cardiologica recente eseguita?',o:SN,al:'No',ind:1,v:f=>NOTIVT(f)&&f.cardio==='Sì'},
   {s:'Programmazione'},
-  {k:'datafix',l:'Data intervento fissata?',o:SN,pe:'No',pet:'Data intervento non ancora fissata'},
-  {k:'datai',l:'Data intervento',t:'date',ind:1,v:f=>f.datafix==='Sì'},
-  {k:'occi',l:'Occhio',o:['OD','OS','OO'],ind:1,v:f=>f.datafix==='Sì'},
-  {k:'data2',l:f=>'Data '+altro(f.occi),t:'date2',ind:2,v:f=>f.datafix==='Sì'&&isBil(f)&&(f.occi==='OD'||f.occi==='OS')},
+  {k:'datafix',l:'Data intervento fissata?',o:SN,pe:'No',pet:'Data intervento non ancora fissata',v:f=>!isIvt(f)},
+  {k:'datai',l:'Data intervento',t:'date',ind:1,v:f=>!isIvt(f)&&f.datafix==='Sì'},
+  {k:'occi',l:'Occhio',o:['OD','OS','OO'],ind:1,v:f=>!isIvt(f)&&f.datafix==='Sì'},
+  {k:'data2',l:f=>'Data '+altro(f.occi),t:'date2',ind:2,v:f=>!isIvt(f)&&f.datafix==='Sì'&&isBil(f)&&(f.occi==='OD'||f.occi==='OS')},
+  ...ivtCampi(),
   {s:'Documenti'},
   /* il Form CAMO serve solo se la clinica è CAMO (o non ancora scelta) */
   {k:'formcamo',l:'Form CAMO inserito?',o:SN,al:'No',v:f=>!isLaser(f)&&f.clin!=='Vistavision'},
@@ -550,6 +600,7 @@ function pdfPratica(p){
   D.y-=6;D.t(D.L,D.y-14,nomePaz(p),17,true);D.y-=22;
   D.par([p.nascita?'Nato il '+fmt(p.nascita)+(e!==null?' ('+e+' anni)':''):'',descr(p),f.clin||'','Chirurgo: '+(MEDICI[p.med]?.nome||''),'In lista dal '+fmt((p.creata||'').slice(0,10))].filter(Boolean).join('  ·  '),{col:'mut',sz:9.5});
   if(st!=='attiva')D.par(st==='operato'?'PRATICA CHIUSA: OPERATO':'PRATICA ANNULLATA',{b:true,col:'mut'});
+  if(p.operati&&Object.keys(p.operati).length)D.par(testoOperati(p)+(st==='attiva'&&daOperare(p).length?'  ·  ancora da operare: '+daOperare(p).join(' e '):''),{b:true,col:'mut'});
   D.titolo('Cosa manca');cosaMancaPdf(D,R);
   let sez=null;
   for(const d of F){
@@ -601,11 +652,15 @@ const slug=s=>String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase(
 const PR={values:()=>PRAT};
 let MEDU=null;try{MEDU=localStorage.getItem('chir_med')}catch{}
 const statoP=p=>p.stato||'attiva';
-const dataInt=p=>{const f=p.f||{};return f.datafix==='Sì'&&f.datai?f.datai:''};
+const dataInt=p=>{const f=p.f||{};
+  if(isIvt(f)){const D=ivtDate(f).map(x=>x.data).sort();if(!D.length)return '';const t=today();return D.find(x=>x>=t)||D[D.length-1]}
+  return f.datafix==='Sì'&&f.datai?f.datai:''};
 const descr=p=>{const f=p.f||{};let s=f.proc||'Procedura ?';if(f.lat==='Monolaterale')s+=' '+(f.occhio||'');else if(f.lat==='Bilaterale')s+=' OO';return s.trim()};
 const postiDi=(f,o)=>o==='OO'&&f.proc==='FACO'?2:1;
 function interventiDel(d){const out=[];
-  for(const p of PRAT){const f=p.f||{};if(statoP(p)==='annullata'||f.datafix!=='Sì')continue;
+  for(const p of PRAT){const f=p.f||{};if(statoP(p)==='annullata')continue;
+    if(isIvt(f)){ivtDate(f).forEach(x=>{if(x.data===d)out.push({p,occhio:x.occhio,clin:f.clin||'',posti:1,ivt:x.n+'/'+x.tot})});continue}
+    if(f.datafix!=='Sì')continue;
     if(f.datai===d)out.push({p,occhio:f.occi||'',clin:f.clin||'',posti:postiDi(f,f.occi||'')});
     if(f.data2===d&&isBil(f)&&(f.occi==='OD'||f.occi==='OS'))out.push({p,occhio:altro(f.occi),clin:f.clin||'',posti:1})}
   return out.sort((a,b)=>norm(a.p.cognome).localeCompare(norm(b.p.cognome)))}
@@ -622,7 +677,7 @@ function praticheDi(p){const k=norm(p.cognome+' '+p.nome);return PRAT.filter(x=>
 const pazDi=x=>PAZ.find(z=>z.id===x.pid)||PAZ.find(z=>z.k===norm(x.cognome+' '+x.nome));
 const chipStato=x=>{const st=statoP(x),di=dataInt(x);return `<span class="chip ${st==='attiva'?(di?'c-ok':'c-pe'):st==='operato'?'c-gi':'c-al'}">${st==='attiva'?(di?fmt(di):'da schedulare'):st==='operato'?'operato':'annullata'}</span>`};
 const chipManca=x=>{const R=valuta(x);return R.al.length?`<span class="chip c-al">${R.al.length} alert</span>`:R.n?`<span class="chip c-pe">${R.n} da fare</span>`:'<span class="chip c-ok">completa</span>'};
-function rigaPratica(x,conNome){return `<button class="row" data-prat="${esc(x.id)}"><div class="t"><b>${conNome?esc(x.cognome+' '+x.nome)+' · ':''}${esc(descr(x))}</b><span>${chipStato(x)}${statoP(x)==='attiva'?chipManca(x):''}${(x.f||{}).clin?esc(x.f.clin)+' · ':''}${esc(MED[x.med]||'')}</span></div><span class="ch">›</span></button>`}
+function rigaPratica(x,conNome){return `<button class="row" data-prat="${esc(x.id)}"><div class="t"><b>${conNome?esc(x.cognome+' '+x.nome)+' · ':''}${esc(descr(x))}</b><span>${chipStato(x)}${Object.keys(x.operati||{}).length&&statoP(x)==='attiva'?`<span class="chip c-gi">${esc(Object.keys(x.operati).sort().join('+'))} operato</span>`:''}${statoP(x)==='attiva'?chipManca(x):''}${(x.f||{}).clin?esc(x.f.clin)+' · ':''}${esc(MED[x.med]||'')}</span></div><span class="ch">›</span></button>`}
 
 /* --- scrittura su OneDrive --- */
 async function scriviFile(path,body,type){
@@ -630,6 +685,7 @@ async function scriviFile(path,body,type){
     if((r.status===429||r.status>=500)&&tent<3){await new Promise(z=>setTimeout(z,(1+tent)*1000));continue}
     if(r.status===403)throw new Error('manca il permesso di scrittura (Files.ReadWrite)');
     if(!r.ok)throw new Error('errore '+r.status);return r.json()}}
+async function cancellaPath(path){const r=await fetch(pathUrl(path),{method:'DELETE',headers:{Authorization:'Bearer '+await token()}});if(!r.ok&&r.status!==404)throw new Error('errore '+r.status)}
 async function cancellaItem(id){const r=await fetch('https://graph.microsoft.com/v1.0/me/drive/items/'+id,{method:'DELETE',headers:{Authorization:'Bearer '+await token()}});if(!r.ok&&r.status!==404)throw new Error('errore '+r.status)}
 
 /* --- utente (serve per note e cronologia, come sul PC) --- */
@@ -649,7 +705,7 @@ async function salvaOra(p){
     if(!p.file)p.file=slug(p.cognome)+'_'+slug(p.nome)+'_'+p.id+'.json';
     const o=await graph(pathUrl('Chirurgia/Pratiche/'+p.file)+'/content').catch(()=>null);
     if(o&&o.mod&&p._base&&o.mod>p._base&&!confirm('Questa pratica è stata modificata da un altro dispositivo ('+fmtTs(o.mod)+').\n\nOK = sovrascrivi con la tua versione\nAnnulla = ricarica la versione salvata')){
-      o.file=p.file;o._base=o.mod;const i=PRAT.findIndex(x=>x.id===o.id);if(i>=0)PRAT[i]=o;if(CUR===p)CUR=o;p._sporco=false;stato('Ricaricata la versione salvata');render();return}
+      normPratica(o);o.file=p.file;o._base=o.mod;const i=PRAT.findIndex(x=>x.id===o.id);if(i>=0)PRAT[i]=o;if(CUR===p)CUR=o;p._sporco=false;stato('Ricaricata la versione salvata');render();return}
     p._sporco=false;p.mod=new Date().toISOString();p._base=p.mod;
     const {file,_base,_sporco,...dati}=p;
     await scriviFile('Chirurgia/Pratiche/'+p.file,JSON.stringify(dati,null,1),'application/json');
@@ -693,7 +749,7 @@ function campoHTML(d,f,st){
   const L=lab(d,f),val=f[d.k]??'',cls=st[d.k]||'',msg=cls==='alert'?'ALERT':cls==='flag'?d.flt:cls==='mancante'?(d.pe&&val===d.pe?'In sospeso':'Da compilare'):'';
   let inp;
   if(d.o)inp=`<div class="seg">${d.o.map(o=>`<button type="button" data-k="${d.k}" data-v="${esc(o)}" class="${val===o?'on':''}">${esc(o)}</button>`).join('')}</div>`;
-  else if(d.t==='date')inp=`<input type="date" data-k="${d.k}" value="${esc(val)}">${d.k==='datai'&&val?'<div>'+salaInfo(val,f.clin)+'</div>':''}`;
+  else if(d.t==='date')inp=`<input type="date" data-k="${d.k}" value="${esc(val)}">${(d.k==='datai'||/^inj_/.test(d.k))&&val?'<div>'+salaInfo(val,f.clin)+'</div>':''}`;
   else if(d.t==='date2')inp=`<input type="date" data-k="data2" value="${esc(f.data2||'')}">${f.data2?'<div>'+salaInfo(f.data2,f.clin)+'</div>':''}<input data-k="data2n" value="${esc(f.data2n||'')}" placeholder="oppure nota (es. dopo controllo a 1 mese)">`;
   else inp=`<input data-k="${d.k}" value="${esc(val)}" placeholder="${esc(d.ph||'')}">`;
   return `<div class="fld ${cls} ${d.ind?'i'+d.ind:''}" data-row="${d.k}"><label>${esc(L)}</label>${inp}${msg?`<div class="msg">${esc(msg)}</div>`:''}</div>`;
@@ -703,7 +759,7 @@ function riepHTML(R){if(!R.n)return '<div style="padding:4px 14px 12px"><span cl
 function vistaPratica(){
   const p=CUR,f=p.f=p.f||{},R=valuta(p),e=eta(p.nascita),st=statoP(p),pz=pazDi(p);
   const ult=pz&&pz.visite[0],nuovoSnap=ult&&(!p.snap||(ult.data||'')>(p.snap.data||''));
-  let rows='';for(const d of F){if(d.s){rows+=`</div><div class="card"><h3>${esc(d.s)}</h3>`;continue}if(vis(d,f))rows+=campoHTML(d,f,R.st)}
+  let rows='',sez='';for(const d of F){if(d.s){sez=d.s;continue}if(vis(d,f)){if(sez){rows+=`</div><div class="card"><h3>${esc(sez)}</h3>`;sez=''}rows+=campoHTML(d,f,R.st)}}
   const sv=(p.snap||{}).v||{};
   const snapRef=(pre,o)=>[sv[pre+'s_'+o]&&'sf '+sv[pre+'s_'+o],sv[pre+'c_'+o]&&'cil '+sv[pre+'c_'+o],sv[pre+'a_'+o]&&'asse '+sv[pre+'a_'+o]+'°'].filter(Boolean).join(' ');
   const snapVis=o=>[sv['vl_'+o]&&sv['vl_'+o]+'/10',[sv['sl_'+o]&&'sf '+sv['sl_'+o],sv['cl_'+o]&&'cil '+sv['cl_'+o],sv['al_'+o]&&'asse '+sv['al_'+o]+'°'].filter(Boolean).join(' ')].filter(Boolean).join(' con ');
@@ -712,7 +768,7 @@ function vistaPratica(){
   <div class="m">${p.nascita?'Nato il '+fmt(p.nascita)+(e!==null?' · '+e+' anni':'')+' · ':''}in lista dal ${fmt((p.creata||'').slice(0,10))}${p.file?'':' · <b>nuova, non ancora salvata</b>'}</div></div>
   <div class="st${statoErr?' err':''}">${esc(statoTxt)}</div>
   <div class="card"><div class="fld"><label>Chirurgo</label><div class="seg">${Object.entries(MEDICI).map(([k,m])=>`<button type="button" data-med="${k}" class="${p.med===k?'on':''}">${m.breve}</button>`).join('')}</div></div>
-  <div class="fld"><label>Stato</label><div class="bt">${st==='attiva'?'<button class="b2" id="bop">Segna come operato</button><button class="b2 rosso" id="ban">Annulla pratica</button>':`<span class="chip ${st==='operato'?'c-gi':'c-al'}">${st==='operato'?'Operato':'Annullata'}</span><button class="b2" id="briap">Riporta in lista</button>`}${pz?`<button class="b2" id="bpz">Cartella del paziente</button>`:''}</div></div></div>
+  <div class="fld"><label>Stato</label>${Object.keys(p.operati||{}).length?`<div style="margin-bottom:8px">${Object.entries(p.operati).sort().map(([E,d])=>`<span class="chip c-ok">${E} operato${d?' il '+fmt(d):''}</span>${st==='attiva'?`<button class="lk" data-tolgo="${E}" style="font-size:13px;margin-right:10px">annulla</button>`:''}`).join('')}${st==='attiva'&&daOperare(p).length?`<div class="m">La pratica resta aperta per ${daOperare(p).join(' e ')}</div>`:''}</div>`:''}<div class="bt">${st==='attiva'?(()=>{const D=daOperare(p);return (D.length?D.map(E=>`<button class="b2 bop" data-e="${E}">${E} operato</button>`).join('')+(D.length>1?'<button class="b2 bop" data-e="OD,OS">OD e OS operati</button>':''):'<button class="b2 bop" data-e="">Segna come operato</button>')+'<button class="b2 rosso" id="ban">Annulla pratica</button>'})():`<span class="chip ${st==='operato'?'c-gi':'c-al'}">${st==='operato'?'Operato':'Annullata'}</span>${puoRiaprireAltro(p)?`<button class="b2 pr" id="bria">Riapri per l'altro occhio (${altro(p.f.occhio)})</button>`:''}<button class="b2" id="briap">Riporta in lista</button>${st==='annullata'?'<button class="b2 rosso" id="belim">Elimina definitivamente</button>':''}`}${pz?`<button class="b2" id="bpz">Cartella del paziente</button>`:''}</div></div></div>
   ${nuovoSnap?`<div class="card avviso">In cartella clinica c'è una visita più recente (${fmt(ult.data)}). <button class="b2" id="bupd">Aggiorna anamnesi, lenti e visus</button></div>`:''}
   <div class="card"><h3>Cosa manca</h3>${riepHTML(R)}</div>
   <div class="card">${rows}</div>
@@ -727,9 +783,21 @@ function bindPratica(){
   const p=CUR,f=p.f,box=$('main'),ridisegna=()=>{const y=window.scrollY;render();window.scrollTo(0,y)};
   $('bk').onclick=()=>chiudiPratica('chir');
   box.querySelectorAll('[data-med]').forEach(b=>b.onclick=()=>{p.med=b.dataset.med;salvaPresto();ridisegna()});
-  if($('bop'))$('bop').onclick=()=>{const R=valuta(p);if(R.al.length&&!confirm('La pratica ha ancora '+R.al.length+' alert. Segnare comunque come operato?'))return;p.stato='operato';log('Segnato come operato');ridisegna()};
+  box.querySelectorAll('.bop').forEach(b=>b.onclick=()=>{const occhi=b.dataset.e?b.dataset.e.split(','):[];
+    if(!occhi.length){const R=valuta(p);if(R.al.length&&!confirm('La pratica ha ancora '+R.al.length+' alert. Segnare comunque come operato?'))return;p.stato='operato';log('Segnato come operato');ridisegna();return}
+    const d=chiediDataOperato(p,occhi);if(!d)return;segnaOperato(p,occhi,d);
+    log(occhi.join(' e ')+' operato il '+fmt(d)+(p.stato==='operato'?' — pratica chiusa':' — pratica ancora aperta per '+daOperare(p).join(' e ')));ridisegna()});
+  box.querySelectorAll('[data-tolgo]').forEach(b=>b.onclick=()=>{const E=b.dataset.tolgo;if(!confirm('Togliere «'+E+' operato»?'))return;togliOperato(p,E);log(E+': tolto «operato»');ridisegna()});
+  if($('bria'))$('bria').onclick=()=>{if(!confirm('Riaprire la pratica per l\'altro occhio ('+altro(p.f.occhio)+')?\nLa pratica diventa bilaterale, con '+p.f.occhio+' già segnato come operato.'))return;const A=riapriAltroOcchio(p);log('Pratica riaperta per '+A);ridisegna()};
   if($('ban'))$('ban').onclick=()=>{const m=prompt('Motivo dell\'annullamento (facoltativo):','');if(m===null)return;p.stato='annullata';log('Pratica annullata'+(m.trim()?': '+m.trim():''));ridisegna()};
-  if($('briap'))$('briap').onclick=()=>{p.stato='attiva';log('Riportato in lista');ridisegna()};
+  if($('briap'))$('briap').onclick=()=>{p.stato='attiva';if(p.operati&&!daOperare(p).length)p.operati={};log('Riportato in lista');ridisegna()};
+  if($('belim'))$('belim').onclick=async()=>{
+    if(!confirm('Eliminare definitivamente la pratica di '+p.cognome+' '+p.nome+' ('+descr(p)+')?\n\nNon comparirà più in nessun elenco. Se serve, si recupera dal Cestino di OneDrive.'))return;
+    clearTimeout(SAVE_T);SAVE_T=null;p._sporco=false;PDF_DA_FARE.delete(p.id);
+    try{await CODA;if(p.file)await cancellaPath('Chirurgia/Pratiche/'+p.file);try{await cancellaPath('Chirurgia/Riassunti PDF/'+nomePdf(p))}catch{}}
+    catch(e){alert('Eliminazione non riuscita: '+(e.message||e));return}
+    PRAT=PRAT.filter(x=>x!==p);CUR=null;VISTA='chir';stato('Pratica eliminata');render();window.scrollTo(0,0);
+    try{await scriviFile('Chirurgia/Riassunti PDF/_Lista interventi - cosa manca.pdf',pdfLista(),'application/pdf')}catch{}};
   if($('bpz'))$('bpz').onclick=async()=>{const z=pazDi(p);await chiudiPratica('paz');SEL=z.id;render()};
   if($('bupd'))$('bupd').onclick=()=>{const z=pazDi(p),v=z.visite[0],o={};CHIR_K.forEach(k=>{if(v.v&&v.v[k])o[k]=v.v[k]});p.snap={data:v.data,v:o,copiato:new Date().toISOString()};log('Aggiornati anamnesi, lenti e visus dalla visita del '+fmt(v.data));ridisegna()};
   box.querySelectorAll('.seg button[data-k]').forEach(b=>b.onclick=()=>{const k=b.dataset.k,v=b.dataset.v;f[k]=f[k]===v?'':v;dopoCambio(k);salvaPresto();ridisegna()});
@@ -746,7 +814,7 @@ function apriGiorno(d){
   ${CLIN.map(c=>{const x=S[c];return `<div class="cl" data-c="${c}"><label class="ck"><input type="checkbox" class="ap" ${x?'checked':''}> Sala ${esc(c)} aperta</label>
     <div class="g3"><label>Posti<input type="number" inputmode="numeric" class="ns" min="0" max="99" value="${x?+x.slot||0:''}"></label><label>Inizio<input type="time" class="or" value="${esc(x?x.ora||'':'')}"></label></div>
     <label>Nota<input class="nt" value="${esc(x?x.note||'':'')}" placeholder="es. solo mattina"></label></div>`}).join('')}
-  <h4 style="margin:12px 0 4px">Interventi fissati (${I.length})</h4>${I.map(z=>`<div class="m">${esc(z.occhio)} <b style="color:var(--ink)">${esc(z.p.cognome)} ${esc(z.p.nome)}</b> · ${esc((z.p.f||{}).proc||'')}${z.posti>1?' · 2 posti':''} · ${esc(z.clin||'clinica ?')}</div>`).join('')||'<div class="m">Nessuno</div>'}
+  <h4 style="margin:12px 0 4px">Interventi fissati (${I.length})</h4>${I.map(z=>`<div class="m">${esc(z.occhio)} <b style="color:var(--ink)">${esc(z.p.cognome)} ${esc(z.p.nome)}</b> · ${esc(((z.p.f||{}).proc||'')+(z.ivt?' '+z.ivt:''))}${z.posti>1?' · 2 posti':''} · ${esc(z.clin||'clinica ?')}</div>`).join('')||'<div class="m">Nessuno</div>'}
   <div class="bt" style="justify-content:flex-end;margin-top:16px"><button class="b2" id="sx">Annulla</button><button class="b2 pr" id="sok">Salva</button></div>`,b=>{
     b.querySelectorAll('.cl').forEach(r=>{const ap=r.querySelector('.ap'),ns=r.querySelector('.ns');ns.oninput=()=>{if(+ns.value>0)ap.checked=true};r.querySelector('.or').oninput=()=>{ap.checked=true;if(!ns.value)ns.value=8};ap.onchange=()=>{if(ap.checked&&!ns.value)ns.value=8}});
     $('sx').onclick=chiudiDlg;
@@ -762,15 +830,17 @@ function vistaChir(){
   if(!CARICATO)return '';
   const att=PRAT.filter(p=>statoP(p)==='attiva'),sch=att.filter(dataInt),das=att.length-sch.length;
   const oggi=today(),G=new Set(Object.keys(SALA.giorni).filter(d=>d>=oggi));
-  for(const p of PRAT){const f=p.f||{};if(statoP(p)!=='annullata'&&f.datafix==='Sì'){if(f.datai>=oggi)G.add(f.datai);if(f.data2&&f.data2>=oggi)G.add(f.data2)}}
+  for(const p of PRAT){const f=p.f||{};if(statoP(p)==='annullata')continue;
+    if(isIvt(f)){ivtDate(f).forEach(x=>{if(x.data>=oggi)G.add(x.data)});continue}
+    if(f.datafix==='Sì'){if(f.datai>=oggi)G.add(f.datai);if(f.data2&&f.data2>=oggi)G.add(f.data2)}}
   const Lg=[...G].sort().slice(0,20);
   const L=PRAT.filter(p=>!FST||statoP(p)===FST).sort((a,b)=>(dataInt(a)||'9999').localeCompare(dataInt(b)||'9999')||norm(a.cognome).localeCompare(norm(b.cognome)));
   let h=`<div class="cnts"><span class="chip">${att.length} in lista</span><span class="chip c-ok">${sch.length} schedulati</span><span class="chip ${das?'c-pe':''}">${das} da schedulare</span>
     <span style="margin-left:auto" class="m">Utente: <button class="lk" id="bmed">${esc(MED[MEDU]||'scegli')}</button></span></div>`;
   h+=`<div class="card"><h3>Prossime sedute</h3>${Lg.map(d=>{const o=occupazione(d);return Object.keys(o).map(k=>{const x=o[k],lib=x.slot-x.occ;
-      return `<div class="sed"><div class="h"><button class="lk" data-g="${d}"><b>${gg(d)}</b></button><span>${k==='?'?'clinica non indicata':esc(k)}</span>${x.ora?`<span class="m">inizio ${esc(x.ora)}</span>`:''}<span class="chip ${statoSala(x)}">${!x.aperta?'sala non aperta':x.occ+'/'+x.slot+(lib>0?' · '+lib+' liberi':lib<0?' · '+(-lib)+' di troppo':' · completa')}</span></div>${x.note?`<div class="m">${esc(x.note)}</div>`:''}${x.P.length?`<ul>${x.P.map(z=>`<li><span class="o ${z.occhio==='OD'?'od':z.occhio==='OS'?'os':''}">${esc(z.occhio)}</span><button class="lk" data-prat="${esc(z.p.id)}">${esc(z.p.cognome)} ${esc(z.p.nome)}</button> <span class="m">${esc((z.p.f||{}).proc||'')}${z.posti>1?' · 2 posti':''} · ${esc(MED[z.p.med]||'')}</span></li>`).join('')}</ul>`:'<div class="m" style="margin-top:4px">Nessun paziente</div>'}</div>`}).join('')}).join('')||'<div class="vuoto">Nessuna seduta in programma</div>'}
+      return `<div class="sed"><div class="h"><button class="lk" data-g="${d}"><b>${gg(d)}</b></button><span>${k==='?'?'clinica non indicata':esc(k)}</span>${x.ora?`<span class="m">inizio ${esc(x.ora)}</span>`:''}<span class="chip ${statoSala(x)}">${!x.aperta?'sala non aperta':x.occ+'/'+x.slot+(lib>0?' · '+lib+' liberi':lib<0?' · '+(-lib)+' di troppo':' · completa')}</span></div>${x.note?`<div class="m">${esc(x.note)}</div>`:''}${x.P.length?`<ul>${x.P.map(z=>`<li><span class="o ${z.occhio==='OD'?'od':z.occhio==='OS'?'os':''}">${esc(z.occhio)}</span><button class="lk" data-prat="${esc(z.p.id)}">${esc(z.p.cognome)} ${esc(z.p.nome)}</button> <span class="m">${esc(((z.p.f||{}).proc||'')+(z.ivt?' '+z.ivt:''))}${z.posti>1?' · 2 posti':''} · ${esc(MED[z.p.med]||'')}</span></li>`).join('')}</ul>`:'<div class="m" style="margin-top:4px">Nessun paziente</div>'}</div>`}).join('')}).join('')||'<div class="vuoto">Nessuna seduta in programma</div>'}
     <div class="sed"><div class="bt"><span class="m">Apri o modifica la sala di un giorno:</span><input type="date" id="gnuovo"><button class="b2" id="bgnuovo">Apri</button></div></div></div>`;
-  h+=`<div class="card"><h3 style="display:flex;align-items:center">Pratiche<select id="fst" style="margin-left:auto">${[['attiva','In lista'],['operato','Operati'],['annullata','Annullati'],['','Tutte']].map(([v,t])=>`<option value="${v}" ${FST===v?'selected':''}>${t}</option>`).join('')}</select></h3>${L.map(x=>rigaPratica(x,true)).join('')||'<div class="vuoto">Nessuna</div>'}</div>
+  h+=`<div class="card"><h3 style="display:flex;align-items:center">Pratiche<select id="fst" style="margin-left:auto">${[['attiva','Pratiche aperte'],['operato','Operati'],['annullata','Annullati'],['','Tutte']].map(([v,t])=>`<option value="${v}" ${FST===v?'selected':''}>${t} (${PRAT.filter(p=>!v||statoP(p)===v).length})</option>`).join('')}</select></h3>${L.map(x=>rigaPratica(x,true)).join('')||'<div class="vuoto">Nessuna</div>'}</div>
     <p class="m">Per una pratica nuova apri il paziente dalla scheda Pazienti e premi «Nuova pratica».</p>`;
   return h;
 }
