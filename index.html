@@ -335,7 +335,7 @@ function caricaTuttiPaz(){if(TUTTI)return Promise.resolve();
 let VISTA='paz',SEL=null,Q='';
 let statoTxt='',statoErr=false;
 function stato(t,err){statoTxt=t;statoErr=!!err;const s=document.querySelector('.st');if(s){s.textContent=t||info();s.className='st'+(err?' err':'')}}
-const VERSIONE='25/11 17:02';
+const VERSIONE='11/12 14:20';
 const info=()=>CARICATO?'App del '+VERSIONE+' · '+PAZ.length+' pazienti · aggiornato alle '+CARICATO_ORA.toLocaleTimeString('it',{hour:'2-digit',minute:'2-digit'}):'';
 function render(){
   $('tp').classList.toggle('on',VISTA==='paz');$('tc').classList.toggle('on',VISTA==='chir'||VISTA==='prat');
@@ -387,10 +387,11 @@ function testiVisita(v){
     if(g('n'+p+'_'+e)==='1')return vs?vs+' nat':'nat';
     const r=[g('s'+p+'_'+e)&&'sf '+g('s'+p+'_'+e),g('c'+p+'_'+e)&&'cil '+g('c'+p+'_'+e),g('a'+p+'_'+e)&&'asse '+g('a'+p+'_'+e)+'°'].filter(Boolean).join(' ');
     let t=vs+(r?(vs?' con ':'')+r:'');if(p==='l'&&vs&&numV&&!r&&!g('nt'+p+'_'+e))t=vs+' nat';
-    if(t&&p==='v'&&g('add'))t+=' (add '+g('add')+')';const nt=g('nt'+p+'_'+e);if(nt)t=(t?t+' ':'')+nt;return t};
+    if(t&&p==='v'&&g('add'))t+=' (add '+g('add')+')';const nt=g('nt'+p+'_'+e);if(nt)t=t?t.replace(/[\s.]+$/,'')+'. '+nt:nt;return t};
   const occhi=(t,od,os,extra)=>{if(od||os||extra)S.push({t,od,os,x:extra})};
   const txt=(t,x)=>{if(x)S.push({t,x})};
   const cats=g('cats').split(',').filter(Boolean).map(c=>CATS[c]||c);
+  if(g('mdl')==='presc'){txt('Prescrizione',g('presc'));if(cats.length||g('npriv'))S.push({t:'Note private',x:[cats.join(' · '),g('npriv')].filter(Boolean).join('\n'),priv:1});return S}
   if(cats.length||g('npriv'))S.push({t:'Note private',x:[cats.join(' · '),g('npriv')].filter(Boolean).join('\n'),priv:1});
   txt('Anamnesi',g('anamnesi'));
   const ul=e=>[rx('ul_',e)&&'L: '+rx('ul_',e),rx('uv_',e)&&'V: '+rx('uv_',e)].filter(Boolean).join('  ·  ');
@@ -413,7 +414,7 @@ function testiVisita(v){
   txt('Ricontattare',g('ric')&&'tra '+g('ric').replace(/^tra\s+/i,''));
   return S;
 }
-const tipoVisita=v=>{const m=(v.v||{}).mdl;return m==='cv'?'<span class="chip c-pe">Campo visivo</span>':m?'<span class="chip c-al">Med. lavoro'+((v.v||{}).luogo?' · '+esc(v.v.luogo):'')+'</span>':''};
+const tipoVisita=v=>{const m=(v.v||{}).mdl;return m==='cv'?'<span class="chip c-pe">Campo visivo</span>':m==='presc'?'<span class="chip c-gi">Prescrizione</span>':m?'<span class="chip c-al">Med. lavoro'+((v.v||{}).luogo?' · '+esc(v.v.luogo):'')+'</span>':''};
 function htmlVisita(v){
   return testiVisita(v.v||{}).map(s=>`<div class="sec"><h4>${esc(s.t)}${s.priv?' <span class="m">(non nel referto)</span>':''}</h4>${s.od!==undefined?`<div class="eye"><i class="od">OD</i><span>${esc(s.od||'—')}</span><i class="os">OS</i><span>${esc(s.os||'—')}</span></div>`:''}${s.x?`<p${s.od!==undefined?' class="sub"':''}>${esc(s.x)}</p>`:''}</div>`).join('')
     +`<div class="sub">Visita ${v.st?'su '+esc(v.st)+' · ':''}modificata ${v.mod?new Date(v.mod).toLocaleString('it',{dateStyle:'short',timeStyle:'short'}):''}</div>`;
